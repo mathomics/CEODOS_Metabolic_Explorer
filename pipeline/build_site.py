@@ -23,6 +23,7 @@ import argparse
 import csv
 import datetime as dt
 import gzip
+import io
 import json
 import os
 import shutil
@@ -59,7 +60,8 @@ NAME_OVERRIDES = {
 
 MEDIUM_LABELS = {"complete": "Complete ocean medium", "ls2n": "LS2N minimal marine medium"}
 PRODUCT_MODES = ("nogrowth", "growth20", "growthmax")
-FIRST_MEDIUM_COLUMN = 9  # catalog rows: id, domain, samples, 3 + 3 reconstruction counts, then 5 per medium
+FIRST_MEDIUM_COLUMN = 9  # catalog rows: id, domain, samples, 3 + 3 reconstruction counts, then MEDIUM_FIELDS per medium
+MEDIUM_FIELDS = ["mu", "n_products_nogrowth", "n_products_growth20", "minimal_size", "n_minimal_media", "n_essential"]
 
 
 def js(path: str, kind: str, payload) -> None:
@@ -72,8 +74,13 @@ def js(path: str, kind: str, payload) -> None:
 
 def tsv(path: str, header: list[str], rows) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    opener = gzip.open if path.endswith(".gz") else open
-    with opener(path, "wt", encoding="utf-8", newline="") as handle:
+    if path.endswith(".gz"):
+        # mtime 0: the same table gives the same bytes on every build
+        raw = gzip.GzipFile(path, "wb", mtime=0)
+        handle = io.TextIOWrapper(raw, encoding="utf-8", newline="")
+    else:
+        handle = open(path, "w", encoding="utf-8", newline="")
+    with handle:
         w = csv.writer(handle, delimiter="\t", lineterminator="\n")
         w.writerow(header)
         w.writerows(rows)
@@ -152,9 +159,11 @@ def main() -> None:
         shutil.rmtree(os.path.join(site_data, "models"))
     producers = {mid: defaultdict(list) for mid in medium_ids}
     essential_count = {mid: Counter() for mid in medium_ids}
-    minimal_count = {mid: Counter() for mid in medium_ids}
+    core_count = {mid: Counter() for mid in medium_ids}   # MAGs with the compound in every minimal medium
+    any_count = {mid: Counter() for mid in medium_ids}    # MAGs with the compound in some minimal medium
     rows = []
     growth_rows, essential_rows, minimal_rows, product_rows, removal_rows = [], [], [], [], []
+    minimal_summary_rows = []
     failures = 0
     check = defaultdict(list)
     issues = Counter()
@@ -187,7 +196,8 @@ def main() -> None:
                 prods[key] = [vals.get(mode) for mode in PRODUCT_MODES]
                 producers[mid][key].append([index[mag]] + prods[key])
                 product_rows.append([mag, mid, key, compounds[key][0]] + ["" if v is None else v for v in prods[key]])
-            alt_sets = mm.get("sets") or []
+            alt_sets = [sorted(x) for x in (mm.get("sets") or [])]
+            core = sorted(set.intersection(*map(set, alt_sets))) if alt_sets else []
             detail["media"][mid] = {
                 "reconstruction": reconstruction[base],
                 "mu": res["mu"],
@@ -195,8 +205,11 @@ def main() -> None:
                 "grows": res["grows"],
                 "essential": res["essential"],
                 "growth_without": res["growth_without"],
-                "minimal": {"status": mm.get("status"), "size": mm.get("size"), "sets": alt_sets,
-                            "verified": mm.get("verified")} if res["grows"] else None,
+                # sets: what each minimal medium adds to core (the compounds in all of them)
+                "minimal": {"status": mm.get("status"), "size": mm.get("size"), "n": len(alt_sets),
+                            "complete": mm.get("complete"), "stop": mm.get("stop"), "core": core,
+                            "sets": [[c for c in x if c not in core] for x in alt_sets],
+                            "verified": all(mm.get("verified") or [True])} if res["grows"] else None,
                 "products": prods,
                 "n_candidates": res["n_candidates"],
             }
@@ -205,7 +218,8 @@ def main() -> None:
             n_ng = sum(1 for v in prods.values() if v[0] is not None)
             n_g20 = sum(1 for v in prods.values() if v[1] is not None)
             row += [res["mu"], n_ng, n_g20 if res["grows"] else None,
-                    mm.get("size") if res["grows"] else None, len(res["essential"]) if res["grows"] else None]
+                    mm.get("size") if res["grows"] else None, len(alt_sets) if res["grows"] else None,
+                    len(res["essential"]) if res["grows"] else None]
             growth_rows.append([mag, mid, reconstruction[base], res["mu"], res["mu_nobudget"], int(res["grows"])])
             for key in res["essential"]:
                 essential_count[mid][key] += 1
@@ -217,14 +231,19 @@ def main() -> None:
                     issues["minimal set not verified by LP"] += 1
             if res["grows"] and mm.get("status") != "optimal":
                 issues[f"minimal medium {mm.get('status')}"] += 1
+            if res["grows"] and not res.get("same_as") and not mm.get("complete"):
+                issues[f"minimal media not all enumerated ({mm.get('stop')})"] += 1
             if res.get("growthmax_slack"):
                 issues["at-max-growth floor needed a larger slack"] += 1
             if alt_sets:
-                for key in alt_sets[0]:
-                    minimal_count[mid][key] += 1
-                for alt, s in enumerate(alt_sets, 1):
-                    for key in s:
-                        minimal_rows.append([mag, mid, alt, key, compounds[key][0], int(key in res["essential"])])
+                for key in core:
+                    core_count[mid][key] += 1
+                for key in set().union(*alt_sets):
+                    any_count[mid][key] += 1
+                for alt, s_set in enumerate(alt_sets, 1):
+                    minimal_rows.append([mag, mid, alt, ";".join(s_set)])
+                minimal_summary_rows.append([mag, mid, mm.get("size"), len(alt_sets), int(bool(mm.get("complete"))),
+                                             mm.get("stop"), len(core), len(res["essential"])])
             for key, ratio in res["growth_without"].items():
                 removal_rows.append([mag, mid, key, compounds[key][0], ratio])
         js(os.path.join(site_data, "models", f"{mag}.js"), "model", detail)
@@ -234,7 +253,7 @@ def main() -> None:
     media_out = []
     for m in media:
         k = medium_ids.index(m.id)
-        col = FIRST_MEDIUM_COLUMN + 5 * k
+        col = FIRST_MEDIUM_COLUMN + len(MEDIUM_FIELDS) * k
         mus = [row[col] for row in rows if row[col] is not None and row[col] > cp.GROWTH_TOL]
         media_out.append({
             "id": m.id,
@@ -246,7 +265,8 @@ def main() -> None:
             "oxic": m.oxic,
             "n_grow": len(mus),
             "median_mu": statistics.median(mus) if mus else None,
-            "compounds": [[key, b, essential_count[m.id][key], minimal_count[m.id][key]] for key, b in sorted(m.bounds.items())],
+            "compounds": [[key, b, essential_count[m.id][key], core_count[m.id][key], any_count[m.id][key]]
+                          for key, b in sorted(m.bounds.items())],
         })
         for key, _ in m.bounds.items():
             compounds.setdefault(key, [m.names.get(key, key), ""])
@@ -273,14 +293,15 @@ def main() -> None:
             "prod_tol": cp.PROD_TOL,
             "floor_fraction": cp.FLOOR_FRACTION,
             "mip_time_limit": cp.MIP_TIME_LIMIT,
-            "alternatives": 5,
+            "min_media_cap": cp.MIN_MEDIA_CAP,
+            "min_media_time": cp.MIN_MEDIA_TIME,
         },
         "media": media_out,
         "compounds": compounds,
         "products": product_index,
         "row_fields": ["id", "domain", "n_samples", "complete:n_reactions", "complete:n_genes", "complete:n_exchanges",
                        "ls2n:n_reactions", "ls2n:n_genes", "ls2n:n_exchanges"],
-        "medium_fields": ["mu", "n_products_nogrowth", "n_products_growth20", "minimal_size", "n_essential"],
+        "medium_fields": MEDIUM_FIELDS,
         "models": rows,
     }
     js(os.path.join(site_data, "catalog.js"), "catalog", catalog)
@@ -289,7 +310,9 @@ def main() -> None:
     res_dir = a.results
     tsv(os.path.join(res_dir, "growth_rates.tsv"), ["mag", "medium", "reconstruction", "mu_max_budgets", "mu_max_no_budgets", "grows"], growth_rows)
     tsv(os.path.join(res_dir, "essential_compounds.tsv"), ["mag", "medium", "compound", "name"], essential_rows)
-    tsv(os.path.join(res_dir, "minimal_media.tsv"), ["mag", "medium", "alternative", "compound", "name", "essential"], minimal_rows)
+    tsv(os.path.join(res_dir, "minimal_media.tsv.gz"), ["mag", "medium", "minimal_medium", "compounds"], minimal_rows)
+    tsv(os.path.join(res_dir, "minimal_media_summary.tsv"),
+        ["mag", "medium", "size", "n_minimal_media", "all_enumerated", "stop", "n_in_all", "n_essential"], minimal_summary_rows)
     tsv(os.path.join(res_dir, "growth_without_compound.tsv"), ["mag", "medium", "compound", "name", "growth_fraction"], removal_rows)
     tsv(os.path.join(res_dir, "products.tsv.gz"), ["mag", "medium", "compound", "name", "max_nogrowth", "max_growth20", "max_growthmax"], product_rows)
     tsv(os.path.join(res_dir, "media.tsv"), ["medium", "compound", "name", "max_uptake"],

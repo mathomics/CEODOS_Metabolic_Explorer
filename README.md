@@ -5,9 +5,9 @@ metagenome-assembled genomes (MAGs) predicted by their curated genome-scale
 metabolic models. For every MAG and each of eight ocean media it shows
 
 - the **maximum specific growth rate** (µmax, h⁻¹) of the MAG alone,
-- its **minimal requirements**: the essential medium compounds and a minimal
-  medium (the smallest set of medium compounds that supports 20 % of µmax),
-  with up to five alternative sets,
+- its **minimal requirements**: the essential medium compounds and all its
+  minimal media (every smallest set of medium compounds that supports 20 % of
+  µmax), enumerated as in EMAF,
 - its **producible products**: the maximum secretion rate of every candidate
   product with no growth requirement, at 20 % of µmax and at µmax.
 
@@ -75,7 +75,9 @@ view of the page gives the full definitions.
 
 Median µmax is over the MAGs that grow. µmax on the light oxic media agrees
 with the budgeted growth of the models repository's
-`curated_models_summary.tsv` to within 5 × 10⁻⁷ h⁻¹ for every MAG.
+`curated_models_summary.tsv` to within 5 × 10⁻⁷ h⁻¹ for every MAG. Every minimal
+medium was enumerated: a MAG has 1 to 349 minimal media in a complete medium
+(median 2) and 1 to 18 in an LS2N medium (median 1).
 
 ## Result tables
 
@@ -85,7 +87,8 @@ with the budgeted growth of the models repository's
 | --- | --- |
 | `growth_rates.tsv` | µmax with and without uptake budgets, per MAG and medium |
 | `essential_compounds.tsv` | essential compounds per MAG and medium |
-| `minimal_media.tsv` | minimal media (alternative sets) per MAG and medium |
+| `minimal_media.tsv.gz` | every minimal medium per MAG and medium, one row each (compounds separated by `;`) |
+| `minimal_media_summary.tsv` | per MAG and medium: minimal medium size, number of minimal media, whether all were enumerated, compounds in all of them |
 | `growth_without_compound.tsv` | fraction of µmax left without each compound that lowers it |
 | `products.tsv.gz` | maximum secretion of each producible product, in the three growth conditions |
 | `media.tsv` | composition of the eight media |
@@ -105,7 +108,7 @@ git checkout a9552d2e
 cd ..
 ```
 
-Then, from this repository (about 23 CPU hours, 2.5 hours on 10 cores):
+Then, from this repository (about 27 CPU hours, 3 hours on 10 cores):
 
 ```bash
 M=../models/Models/gapseq/models/curated_final
@@ -120,5 +123,8 @@ python pipeline/build_site.py pipeline/work/capacities_complete.jsonl $IN/ocean_
 ```
 
 `run_capacities.py` is resumable (models already in its output are skipped).
+`update_minimal_media.py` recomputes only the minimal media of an existing
+output (same arguments plus the output file), without redoing growth,
+essentiality and products.
 `build_site.py` writes `docs/data/` and `results/`, and checks µmax on the
 light oxic media against the budgeted growth of `curated_models_summary.tsv`.

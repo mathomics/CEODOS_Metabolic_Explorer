@@ -6,8 +6,9 @@ For every model and medium this module computes, with HiGHS:
   uptake budgets of phenotypeCom;
 * the essential medium compounds (without them the MAG cannot grow) and the
   growth left when each compound taken up at maximum growth is removed;
-* a minimal medium: the smallest set of medium compounds with which the MAG
-  still reaches a fraction of its maximum growth (MILP);
+* its minimal media: every smallest set of medium compounds with which the
+  MAG still reaches a fraction of its maximum growth (MILP enumeration with
+  no-good cuts, as in EMAF);
 * the maximum secretion of every candidate product with no growth
   requirement, at a fraction of the maximum growth, and at maximum growth
   (mu >= mu_max (1 - 1e-9); an absolute slack would let slow growers trade a
@@ -27,6 +28,7 @@ import csv
 import gzip
 import math
 import re
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
@@ -45,6 +47,8 @@ UPTAKE_TOL = 1e-9        # a compound is taken up when its uptake exceeds it
 FLOOR_FRACTION = 0.2     # growth floor of the products and of the minimal medium
 MAX_GROWTH_SLACKS = (1e-9, 1e-7, 1e-6)  # relative slack below mu_max, tried in order
 MIP_TIME_LIMIT = 120.0   # seconds per minimal-medium MILP
+MIN_MEDIA_CAP = 1000     # most minimal media enumerated per MAG and medium
+MIN_MEDIA_TIME = 1800.0  # CPU seconds per MAG and medium for the whole enumeration
 
 NS = {
     "s": "http://www.sbml.org/sbml/level3/version1/core",
@@ -344,15 +348,24 @@ class MemberLP:
             self.set_bounds(j, self.base_lb[j], self.base_ub[j])
         return mu if st == "optimal" else 0.0
 
-    def minimal_medium(self, growth_floor: float, n_alternatives: int = 1) -> dict:
-        """Smallest sets of medium compounds that allow growth >= growth_floor.
+    def minimal_medium(self, growth_floor: float, required=(), cap: int = MIN_MEDIA_CAP,
+                       time_budget: float = MIN_MEDIA_TIME) -> dict:
+        """All smallest sets of medium compounds that allow growth >= growth_floor.
 
         One binary y_j per medium compound, with v_j + M_j y_j >= 0. M_j is the
         largest uptake of the compound at the growth floor (with the whole
         medium), so that the integrality tolerance cannot leak a usable amount
         of a compound whose binary is (almost) zero; compounds that cannot be
-        taken up at all are left out. Every set found is checked with an LP.
+        taken up at all are left out. The compounds in ``required`` (the
+        essential ones: without any of them the MAG cannot grow at all) belong
+        to every set, so their binaries are fixed to 1.
+
+        A first MILP minimizes sum(y). Then sum(y) is fixed to that size and
+        every set found is excluded with a no-good cut, until no other set of
+        that size exists (``complete``), ``cap`` sets have been found, or the
+        time runs out. Every set is checked with an LP.
         """
+        c0 = time.process_time()   # CPU time: a suspended machine does not count
         bio = self.model.bio
         self.set_bounds(bio, growth_floor, BOUND_INF)
         big_m = {}
@@ -379,6 +392,9 @@ class MemberLP:
         for key, j in self.medium_cols.items():
             if key not in big_m:
                 col_lo[j] = 0.0
+        fixed = sorted(set(required) & set(keys))
+        for key in fixed:
+            col_lo[n_lp + keys.index(key)] = 1.0
         lp = highspy.HighsLp()
         lp.num_col_, lp.num_row_ = A.shape[1], A.shape[0]
         lp.col_cost_ = np.concatenate([np.zeros(n_lp), np.ones(q)])
@@ -389,31 +405,56 @@ class MemberLP:
         lp.a_matrix_.start_, lp.a_matrix_.index_, lp.a_matrix_.value_ = A.indptr, A.indices, A.data
         lp.integrality_ = [highspy.HighsVarType.kContinuous] * n_lp + [highspy.HighsVarType.kInteger] * q
         h = self._new_highs()
-        h.setOptionValue("time_limit", MIP_TIME_LIMIT)
         h.setOptionValue("mip_abs_gap", 0.99)      # integer objective
         h.setOptionValue("mip_rel_gap", 0.0)
         h.setOptionValue("mip_feasibility_tolerance", 1e-9)
         h.passModel(lp)
-        found, verified, size, status = [], [], None, "optimal"
-        for _ in range(n_alternatives):
+        y_idx = np.arange(n_lp, n_lp + q, dtype=np.int32)
+        found, verified, size, status, stop = [], [], None, "optimal", None
+        retries = 0
+        while True:
+            left = time_budget - (time.process_time() - c0)
+            if left <= 0:
+                stop = "time_limit"
+                break
+            limit = min(MIP_TIME_LIMIT, left)
+            # HiGHS measures time_limit on a wall clock that keeps running across runs
+            h.setOptionValue("time_limit", h.getRunTime() + limit)
+            c1 = time.process_time()
             h.run()
             st = h.getModelStatus()
+            if (st == highspy.HighsModelStatus.kTimeLimit and time.process_time() - c1 < 0.5 * limit
+                    and retries < 5):
+                # the wall clock ran while the process did not (suspended machine,
+                # overloaded CPU): solve again rather than stop early
+                retries += 1
+                continue
+            if st == highspy.HighsModelStatus.kInfeasible and found:
+                stop = "exhausted"
+                break
             if st != highspy.HighsModelStatus.kOptimal:
                 if not found:
                     status = h.modelStatusToString(st)
+                stop = "time_limit" if st == highspy.HighsModelStatus.kTimeLimit else h.modelStatusToString(st)
                 break
             y = np.asarray(h.getSolution().col_value)[n_lp:]
             chosen = [keys[k] for k in range(q) if y[k] > 0.5]
             if size is None:
                 size = len(chosen)
-            elif len(chosen) > size:
-                break
+                # from now on only sets of this size: a feasibility problem
+                h.addRow(size, size, q, y_idx, np.ones(q))
+                h.changeColsCost(q, y_idx, np.zeros(q))
             found.append(chosen)
             verified.append(bool(self.growth_with(set(chosen)) >= growth_floor * (1 - 1e-6)))
+            if len(found) >= cap:
+                stop = "cap"
+                break
             # no-good cut: not this set again
-            idx = [n_lp + keys.index(c) for c in chosen]
-            h.addRow(-highspy.kHighsInf, len(chosen) - 1, len(idx), np.array(idx, dtype=np.int32), np.ones(len(idx)))
-        return {"status": status, "size": size, "sets": found, "verified": verified}
+            idx = np.array([n_lp + keys.index(c) for c in chosen], dtype=np.int32)
+            h.addRow(-highspy.kHighsInf, len(chosen) - 1, len(idx), idx, np.ones(len(idx)))
+        return {"status": status, "size": size, "sets": found, "verified": verified,
+                "complete": stop == "exhausted", "stop": stop,
+                "seconds": round(time.process_time() - c0, 2)}
 
 
 # --------------------------------------------------------------------------- analysis
@@ -425,7 +466,7 @@ def sig(x: float, digits: int = 4) -> float:
     return float(f"{x:.{digits}g}")
 
 
-def analyse(model: Model, medium: Medium, n_alternatives: int = 5) -> dict:
+def analyse(model: Model, medium: Medium, min_media_cap: int = MIN_MEDIA_CAP) -> dict:
     lp = MemberLP(model, medium)
     bio = model.bio
     out: dict = {"medium": medium.id}
@@ -456,8 +497,7 @@ def analyse(model: Model, medium: Medium, n_alternatives: int = 5) -> dict:
         out["uptake_at_mu"] = {k: sig(x) for k, x in sorted(used.items())}
         out["growth_without"] = {k: sig(r) for k, r in removal.items() if r < 0.999}
         out["essential"] = sorted(k for k, r in removal.items() if r * mu <= GROWTH_TOL)
-        mm = lp.minimal_medium(FLOOR_FRACTION * mu, n_alternatives)
-        out["minimal_medium"] = mm
+        out["minimal_medium"] = lp.minimal_medium(FLOOR_FRACTION * mu, out["essential"], min_media_cap)
     else:
         out["uptake_at_mu"], out["growth_without"], out["essential"] = {}, {}, []
         out["minimal_medium"] = None

@@ -196,12 +196,12 @@
   function hideTip() { tooltip.style.display = "none"; }
 
   // ------------------------------------------------------------------ catalog accessors
-  const F = 9, NF = 5; // first per-medium column, fields per medium
+  const F = 9, NF = 6; // first per-medium column, fields per medium
   function rowsFor(m) {
     const k = mediumIndex(m), c = mediumById(m).base === "ls2n" ? 6 : 3;
     return store.catalog.models.map((r) => ({
       id: r[0], domain: r[1], n_samples: r[2], n_reactions: r[c], n_genes: r[c + 1], n_exchanges: r[c + 2],
-      mu: r[F + NF * k], ng: r[F + NF * k + 1], g20: r[F + NF * k + 2], minimal: r[F + NF * k + 3], essential: r[F + NF * k + 4],
+      mu: r[F + NF * k], ng: r[F + NF * k + 1], g20: r[F + NF * k + 2], minimal: r[F + NF * k + 3], nmin: r[F + NF * k + 4], essential: r[F + NF * k + 5],
     }));
   }
 
@@ -242,7 +242,8 @@
       { key: "mu", label: "µmax (h⁻¹)", num: true, html: (r) => `<div class="bar-cell">${fmt(r.mu)}<div class="bar-track"><div class="bar-fill" style="width:${Math.max(0, 100 * (r.mu || 0) / maxMu).toFixed(1)}%"></div></div></div>` },
       { key: "ng", label: "Products · no growth", num: true },
       { key: "g20", label: `Products · ≥${store.catalog.settings.floor_fraction * 100} % µmax`, num: true, html: (r) => fmt(r.g20) },
-      { key: "minimal", label: "Minimal medium", num: true, html: (r) => fmt(r.minimal) },
+      { key: "minimal", label: "Minimal medium", num: true, html: (r) => fmt(r.minimal), title: "Compounds in a minimal medium" },
+      { key: "nmin", label: "Minimal media", num: true, html: (r) => fmt(r.nmin), title: "Number of different minimal media of that size" },
       { key: "essential", label: "Essential", num: true, html: (r) => fmt(r.essential) },
     ];
     const filtered = () => {
@@ -258,8 +259,8 @@
     document.getElementById("domain").addEventListener("change", (e) => { modelsUi.domain = e.target.value; refresh(); });
     document.getElementById("grows").addEventListener("change", (e) => { modelsUi.grows = e.target.checked; refresh(); });
     document.getElementById("csv").addEventListener("click", () => {
-      downloadCsv(`ceodos_models_${m}.csv`, ["mag", "domain", "reactions", "genes", "samples", "mu_max_per_h", "products_nogrowth", "products_growth20", "minimal_medium_size", "essential_compounds"],
-        t.shown().map((r) => [r.id, r.domain, r.n_reactions, r.n_genes, r.n_samples, r.mu, r.ng, r.g20, r.minimal, r.essential]));
+      downloadCsv(`ceodos_models_${m}.csv`, ["mag", "domain", "reactions", "genes", "samples", "mu_max_per_h", "products_nogrowth", "products_growth20", "minimal_medium_size", "minimal_media", "essential_compounds"],
+        t.shown().map((r) => [r.id, r.domain, r.n_reactions, r.n_genes, r.n_samples, r.mu, r.ng, r.g20, r.minimal, r.nmin, r.essential]));
     });
   }
 
@@ -341,7 +342,7 @@
           <div class="stat"><div class="k">µmax with budgets</div><div class="v">${r.grows ? fmt(r.mu, 4) : "0"} <small>h⁻¹</small></div></div>
           <div class="stat"><div class="k">µmax without budgets</div><div class="v">${fmt(r.mu_nobudget, 4)} <small>h⁻¹</small></div></div>
           <div class="stat"><div class="k">Essential compounds</div><div class="v">${r.grows ? r.essential.length : "–"}</div></div>
-          <div class="stat"><div class="k">Minimal medium</div><div class="v">${r.grows && r.minimal && r.minimal.size != null ? r.minimal.size : "–"} <small>compounds</small></div></div>
+          <div class="stat"><div class="k">Minimal medium</div><div class="v">${r.grows && r.minimal && r.minimal.size != null ? r.minimal.size : "–"} <small>compounds${r.grows && r.minimal && r.minimal.n > 1 ? ` · ${r.minimal.n}${r.minimal.complete ? "" : "+"} minimal media` : ""}</small></div></div>
           <div class="stat"><div class="k">Producible · no growth</div><div class="v">${Object.values(r.products).filter((v) => v[0] != null).length} <small>of ${r.n_candidates}</small></div></div>
           <div class="stat"><div class="k">Producible · ≥${S.floor_fraction * 100} % µmax</div><div class="v">${r.grows ? Object.values(r.products).filter((v) => v[1] != null).length : "–"}</div></div>
         </div>
@@ -363,7 +364,10 @@
         <p class="note">${others.length ? "It grows in: " + others.map((x) => `<a href="${href("model", d.id, x.id)}">${esc(x.short)}</a>`).join(", ") + "." : "It does not grow in any of the ocean media."}</p>`;
       return;
     }
-    const sets = (r.minimal && r.minimal.sets) || [];
+    const mm = r.minimal || { sets: [], core: [], n: 0 };
+    const core = mm.core || [];
+    const sets = (mm.sets || []).map((x) => core.concat(x));   // full minimal media
+    const nAlt = sets.length;
     const ess = new Set(r.essential);
     const inSets = {};
     sets.forEach((s) => s.forEach((c) => { inSets[c] = (inSets[c] || 0) + 1; }));
@@ -371,37 +375,70 @@
     const keys = new Set([...Object.keys(inSets), ...r.essential, ...lowers]);
     const rows = [...keys].map((c) => {
       const without = ess.has(c) ? 0 : (c in r.growth_without ? r.growth_without[c] : 1);
-      const role = ess.has(c) ? "essential" : inSets[c] === sets.length ? "minimal" : inSets[c] ? "alternative" : "limiting";
-      return { c, name: cname(c), formula: cformula(c), role, order: { essential: 0, minimal: 1, alternative: 2, limiting: 3 }[role], sets: inSets[c] || 0, without };
+      const role = ess.has(c) ? "essential" : inSets[c] === nAlt ? "minimal" : inSets[c] ? "alternative" : "limiting";
+      // interchangeable compounds: the most frequent first
+      const order = { essential: 0, minimal: 1, alternative: 2, limiting: 3 }[role] + (role === "alternative" ? 0.9 * (1 - inSets[c] / nAlt) : 0);
+      return { c, name: cname(c), formula: cformula(c), role, order, sets: inSets[c] || 0, without };
     });
     const roleLabel = {
       essential: `<span class="badge good">✓ Essential</span>`,
-      minimal: `<span class="badge accent">In every minimal set</span>`,
+      minimal: `<span class="badge accent">In every minimal medium</span>`,
       alternative: `<span class="badge">Interchangeable</span>`,
       limiting: `<span class="badge warn">Lowers µmax</span>`,
     };
-    const limited = r.minimal && r.minimal.status !== "optimal";
-    const nAlt = sets.length;
+    const nCoreExtra = core.filter((c) => !ess.has(c)).length;
+    const variable = Object.keys(inSets).filter((c) => inSets[c] < nAlt)
+      .sort((a, b) => inSets[b] - inSets[a] || cname(a).localeCompare(cname(b)));
+    const howMany = nAlt === 1 ? (mm.complete ? "It is the only minimal medium of that size." : "")
+      : mm.complete ? `There are <b>${nAlt}</b> different minimal media of that size (all of them were enumerated).`
+      : `At least <b>${nAlt}</b> different minimal media of that size exist (the enumeration stopped at ${mm.stop === "cap" ? `the limit of ${S.min_media_cap}` : "its time limit"}).`;
     box.innerHTML = `<h3>Minimal requirements in the ${esc(med.short)} medium</h3>
-      <p class="note">${r.essential.length} essential compounds (without any of them ${esc(d.id)} cannot grow) and a minimal medium of
-      <b>${r.minimal && r.minimal.size != null ? r.minimal.size : "?"}</b> compounds: the smallest set of medium compounds that still supports ${S.floor_fraction * 100} % of µmax.
-      ${nAlt > 1 ? `${nAlt >= S.alternatives ? "At least " + nAlt : nAlt} alternative sets of that size were found; compounds marked <i>interchangeable</i> appear in some of them only.` : nAlt === 1 ? "Only one set of that size was found." : ""}
-      ${limited ? `<br><span class="badge warn">The minimal-medium search stopped early (${esc(r.minimal.status)}).</span>` : ""}
-      ${r.minimal && r.minimal.verified && r.minimal.verified.some((v) => !v) ? `<br><span class="badge warn">A minimal set failed the LP check.</span>` : ""}</p>
+      <p class="note">${r.essential.length} essential compounds (without any of them ${esc(d.id)} cannot grow) and minimal media of
+      <b>${mm.size != null ? mm.size : "?"}</b> compounds: the smallest sets of medium compounds that still support ${S.floor_fraction * 100} % of µmax. ${howMany}
+      ${nAlt > 1 ? `${core.length} compounds are in all of them${nCoreExtra ? ` (${r.essential.length} essential and ${nCoreExtra} more)` : ""}; the other ${variable.length} are <i>interchangeable</i>.` : ""}
+      ${mm.status && mm.status !== "optimal" ? `<br><span class="badge warn">The minimal-medium search stopped early (${esc(mm.status)}).</span>` : ""}
+      ${mm.verified === false ? `<br><span class="badge warn">A minimal medium failed the LP check.</span>` : ""}</p>
       <div class="chips" style="margin:8px 0 12px">${r.essential.map((c) => `<span class="chip">${esc(cname(c))}<code>${esc(c)}</code></span>`).join("") || '<span class="note">No single compound is essential.</span>'}</div>
       <div id="reqtbl"></div>
-      <p class="hint">“Growth without it” is µmax after removing only that compound from the medium, as a fraction of µmax in the full medium. “Lowers µmax” marks compounds outside the minimal sets whose removal reduces the maximum growth by more than 1 %.</p>`;
+      <p class="hint">“Minimal media” counts the minimal media that contain the compound. “Growth without it” is µmax after removing only that compound from the medium, as a fraction of µmax in the full medium. “Lowers µmax” marks compounds outside the minimal media whose removal reduces the maximum growth by more than 1 %.</p>
+      ${nAlt > 1 ? `<h4 class="sub">The ${nAlt} minimal media</h4>
+      <p class="note">Each row is one minimal medium: the ${core.length} compounds in all of them plus the interchangeable compounds marked ✓.</p>
+      <div class="controls"><button id="mmcsv">Download CSV</button><span class="count" id="mmcount"></span></div>
+      <div class="table-wrap" id="mmtbl"></div>` : ""}`;
     table(document.getElementById("reqtbl"), {
       columns: [
         { key: "name", label: "Compound", html: (x) => esc(x.name) },
         { key: "c", label: "ID", html: (x) => seed(x.c) },
         { key: "formula", label: "Formula", html: (x) => `<span class="mono">${esc(x.formula)}</span>` },
         { key: "order", label: "Role", html: (x) => roleLabel[x.role] },
-        { key: "sets", label: "Minimal sets", num: true, html: (x) => (x.sets ? `${x.sets} / ${nAlt}` : "–") },
+        { key: "sets", label: "Minimal media", num: true, html: (x) => (x.sets ? `${x.sets} / ${nAlt}` : "–") },
         { key: "without", label: "Growth without it", num: true, html: (x) => pct(x.without) },
       ],
       rows, sort: "order", dir: "asc",
     });
+    if (nAlt > 1) renderMinimalMedia(d, med, sets, variable);
+  }
+
+  function renderMinimalMedia(d, med, sets, variable) {
+    const wrap = document.getElementById("mmtbl"), LIMIT = 100;
+    let all = false;
+    const draw = () => {
+      const shown = all ? sets : sets.slice(0, LIMIT);
+      wrap.innerHTML = `<table class="matrix"><thead><tr><th class="num">#</th>${variable.map((c) =>
+        `<th title="${esc(c)}"><span>${esc(cname(c))}</span></th>`).join("")}</tr></thead><tbody>${shown.map((s, i) => {
+        const has = new Set(s);
+        return `<tr><td class="num">${i + 1}</td>${variable.map((c) => `<td class="${has.has(c) ? "on" : ""}">${has.has(c) ? "✓" : ""}</td>`).join("")}</tr>`;
+      }).join("")}</tbody></table>`;
+      const count = document.getElementById("mmcount");
+      count.innerHTML = sets.length > LIMIT && !all
+        ? `Showing ${LIMIT} of ${sets.length} · <a href="javascript:void 0" id="mmall">show all</a>` : `${sets.length} minimal media`;
+      const more = document.getElementById("mmall");
+      if (more) more.addEventListener("click", () => { all = true; draw(); });
+    };
+    draw();
+    document.getElementById("mmcsv").addEventListener("click", () =>
+      downloadCsv(`${d.id}_${med.id}_minimal_media.csv`, ["minimal_medium", "compound", "name"],
+        sets.flatMap((s, i) => s.map((c) => [i + 1, c, cname(c)]))));
   }
 
   function renderProducts(d, r, med) {
@@ -454,18 +491,19 @@
         ${med.base === "complete" ? "Results in this medium use the reconstructions gap-filled on the complete ocean medium (<code>ocean_complete_media.csv</code>, folder <code>curated_final/complete_medium</code>)." : "LS2N is a minimal marine medium (<code>ocean_ComBi_LS2N_media.csv</code>). Results in this medium use the reconstructions gap-filled on it (folder <code>curated_final/LS2N_medium</code>): the reconstructions gap-filled on the complete medium need amino acids and vitamins that LS2N lacks."}</p>
         <div class="controls"><input type="search" id="mq" placeholder="Filter compounds"><button id="mcsv">Download CSV</button><span class="count" id="mcount"></span></div>
         <div id="mtbl"></div>
-        <p class="hint">Essential: number of MAGs (of the ${med.n_grow} that grow here) that cannot grow without the compound. Minimal medium: number of MAGs whose first minimal medium includes it.</p>
+        <p class="hint">Number of MAGs, of the ${med.n_grow} that grow here, for which the compound is essential (no growth without it), is in every minimal medium, or is in at least one minimal medium.</p>
       </div>`;
     app.querySelectorAll(".card").forEach((c) => c.addEventListener("click", () => setMedium(c.dataset.m)));
-    const rows = med.compounds.map(([c, b, ne, nm]) => ({ c, name: cname(c), formula: cformula(c), b, ne, nm }));
+    const rows = med.compounds.map(([c, b, ne, nall, nany]) => ({ c, name: cname(c), formula: cformula(c), b, ne, nall, nany }));
     const t = table(document.getElementById("mtbl"), {
       columns: [
         { key: "name", label: "Compound", html: (x) => esc(x.name) },
         { key: "c", label: "ID", html: (x) => seed(x.c) },
         { key: "formula", label: "Formula", html: (x) => `<span class="mono">${esc(x.formula)}</span>` },
         { key: "b", label: "Max uptake", num: true },
-        { key: "ne", label: "Essential for (MAGs)", num: true },
-        { key: "nm", label: "In minimal medium of (MAGs)", num: true },
+        { key: "ne", label: "Essential for", num: true, title: "MAGs that cannot grow without it" },
+        { key: "nall", label: "In every minimal medium of", num: true, title: "MAGs with the compound in all their minimal media" },
+        { key: "nany", label: "In some minimal medium of", num: true, title: "MAGs with the compound in at least one minimal medium" },
       ],
       rows, sort: "ne", dir: "desc",
     });
@@ -477,8 +515,8 @@
       count();
     });
     document.getElementById("mcsv").addEventListener("click", () =>
-      downloadCsv(`medium_${med.id}.csv`, ["compound", "name", "formula", "max_uptake", "essential_for_mags", "in_minimal_medium_of_mags"],
-        t.shown().map((x) => [x.c, x.name, x.formula, x.b, x.ne, x.nm])));
+      downloadCsv(`medium_${med.id}.csv`, ["compound", "name", "formula", "max_uptake", "essential_for_mags", "in_every_minimal_medium_of_mags", "in_some_minimal_medium_of_mags"],
+        t.shown().map((x) => [x.c, x.name, x.formula, x.b, x.ne, x.nall, x.nany])));
   }
 
   // ------------------------------------------------------------------ view: products
@@ -597,7 +635,7 @@
       <h3>Minimal requirements</h3>
       <ul>
         <li><b>Essential compounds:</b> each compound taken up in the optimal solution at µmax is removed from the medium in turn and µmax is solved again; the compound is essential when the MAG then cannot grow. Compounds not taken up at that solution cannot be essential. The fraction of µmax left without each compound is shown as “growth without it”.</li>
-        <li><b>Minimal medium:</b> the smallest set of medium compounds with which the MAG still grows at ≥ ${S.floor_fraction * 100} % of its µmax in that medium (the growth floor of the community runs), as a MILP with one binary per medium compound: uptake ≤ <i>M</i> × binary, where <i>M</i> is the largest uptake of the compound at that growth floor, so that the integrality tolerance cannot leak usable traces of a vitamin or a metal. Up to ${S.alternatives} alternative sets of the same size are enumerated with no-good cuts, and each set is checked with an LP (growth with only its compounds). Each MILP has a ${S.mip_time_limit} s limit.</li>
+        <li><b>Minimal media:</b> the smallest sets of medium compounds with which the MAG still grows at ≥ ${S.floor_fraction * 100} % of its µmax in that medium (the growth floor of the community runs), as a MILP with one binary per medium compound: uptake ≤ <i>M</i> × binary, where <i>M</i> is the largest uptake of the compound at that growth floor, so that the integrality tolerance cannot leak usable traces of a vitamin or a metal. All minimal media of that size are then enumerated, as in EMAF: the size is fixed, each medium found is excluded with a no-good cut, and the search goes on until no other medium of that size exists (at most ${S.min_media_cap} media and ${S.min_media_time / 60} CPU minutes per MAG and medium; each MILP has a ${S.mip_time_limit} s limit). The essential compounds are in every minimal medium, so their binaries are fixed to 1. Each minimal medium is checked with an LP (growth with only its compounds).</li>
       </ul>
       <h3>Producible products</h3>
       <p>Candidate products are the exchanged compounds with C, N, P or S, compounds without a formula, and O₂ (photons excluded), as in phenotypeCom's product classification. For each candidate, its secretion is maximized in three conditions:

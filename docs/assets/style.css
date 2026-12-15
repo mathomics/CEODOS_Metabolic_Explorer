@@ -116,6 +116,16 @@ tbody tr.link:hover { background: var(--surface-2); }
 td.wrap { white-space: normal; }
 .empty { color: var(--text-2); padding: 18px 0; }
 
+/* minimal media: one row per medium, one column per interchangeable compound */
+h4.sub { font-size: 14px; margin: 18px 0 4px; }
+#mmtbl { max-height: 520px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; width: fit-content; max-width: 100%; }
+table.matrix { width: auto; }
+table.matrix th, table.matrix td { padding: 4px 8px; text-align: center; }
+table.matrix th { vertical-align: bottom; font-weight: 500; }
+table.matrix th span { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; max-height: 160px; overflow: hidden; text-overflow: ellipsis; display: inline-block; }
+table.matrix td.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+table.matrix td.num, table.matrix th.num { text-align: right; color: var(--text-2); }
+
 /* inline magnitude bar */
 .bar-cell { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
 .bar-track { width: 90px; height: 8px; background: var(--muted-soft); border-radius: 4px; overflow: hidden; }
