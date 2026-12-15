@@ -78,6 +78,7 @@
   }
 
   // ------------------------------------------------------------------ routing
+  const DEFAULT_MEDIUM = "complete_light_oxic";
   let state = { view: "models", id: "", m: "" };
   function parseHash() {
     const h = location.hash.replace(/^#\/?/, "");
@@ -103,15 +104,15 @@
     document.getElementById("footer").innerHTML =
       `Models: <code>mathomics/tara_chile_metabolic_models</code> ${c.models_commit ? "commit <code>" + esc(c.models_commit.slice(0, 8)) + "</code>, " : ""}` +
       `<code>curated_final</code> (complete_medium and LS2N_medium) · results generated ${esc(c.generated)} · <a href="#/methods">methods</a>`;
+    try { localStorage.removeItem("ceodos-medium"); } catch (e) { /* earlier versions remembered the medium */ }
     window.addEventListener("hashchange", route);
     route();
   }
 
   function route() {
     const s = parseHash();
-    const saved = localStorage.getItem("ceodos-medium");
-    if (!mediumById(s.m)) s.m = mediumById(saved) ? saved : media()[0].id;
-    localStorage.setItem("ceodos-medium", s.m);
+    // A link without ?m keeps the medium chosen in this visit; a new visit starts on the default.
+    if (!mediumById(s.m)) s.m = mediumById(state.m) ? state.m : mediumById(DEFAULT_MEDIUM) ? DEFAULT_MEDIUM : media()[0].id;
     const sameView = s.view === state.view && s.id === state.id;
     const mediumChanged = s.m !== state.m;
     state = s;
