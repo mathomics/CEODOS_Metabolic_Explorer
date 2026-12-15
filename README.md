@@ -16,15 +16,16 @@ with the MAGs that can make it.
 
 ## Open the page
 
+**<https://mathomics.github.io/CEODOS_Metabolic_Explorer/>**
+
 The site is the static folder [`docs/`](docs): plain HTML, CSS and
 JavaScript with the results as data files, no server and no build step.
+GitHub Pages publishes it from branch `main`, folder `/docs`, so a push that
+changes `docs/` updates the page.
 
 - **From a clone:** open `docs/index.html` in a browser (it works from disk),
   or serve the folder with `python -m http.server 8000 --directory docs` and
   open <http://localhost:8000>.
-- **On GitHub Pages:** *Settings → Pages → Build and deployment → Deploy from a
-  branch*, branch `main`, folder `/docs`. GitHub Pages on a private repository
-  requires a paid GitHub plan for the organization.
 
 Views: **Models** (the 1,375 MAGs with µmax, number of products, minimal
 medium size and essential compounds in the selected medium; sortable,
